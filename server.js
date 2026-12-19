@@ -20,13 +20,24 @@ async function accessToken(clientId, clientSecret) {
     },
     body: "grant_type=client_credentials",
   });
-  if (!response.ok) throw new Error(`token ${response.status}: ${await response.text()}`);
-  const body = await response.json();
+  const raw = await response.text();
+  if (!response.ok) throw new Error(`token ${response.status}: ${raw.slice(0, 300)}`);
+
+  let body;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    throw new Error(`token response was not json: ${raw.slice(0, 300)}`);
+  }
+
+  const token = body?.access_token || body?.accessToken || body?.token || body?.data?.access_token;
+  if (!token) throw new Error(`token response had no access token, keys: ${Object.keys(body || {}).join(",")}`);
+
   tokens.set(clientId, {
-    token: body.access_token,
+    token,
     until: Date.now() + Math.max(60, (Number(body.expires_in) || 3600) - 120) * 1000,
   });
-  return body.access_token;
+  return token;
 }
 
 function readBody(request) {
