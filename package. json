@@ -1,5 +1,8 @@
 {
   "name": "powerhub-relay",
   "type": "module",
-  "version": "1.0.0"
+  "version": "1.0.0",
+  "scripts": {
+    "start": "node server.js"
+  }
 }
