@@ -1,28 +1,32 @@
+// PowerHub relay — deploy this on a host with a fixed outbound IP, then add that
+// IP to the allowlist of your PowerHub API client.
+// Env: TESLA_CLIENT_ID, TESLA_CLIENT_SECRET, RELAY_KEY, PORT (optional).
 import { createServer } from "node:http";
 
 const BASE = "https://gridlogic-api.sn.tesla.services/v2";
 const TOKEN_URL = "https://gridlogic-api.sn.tesla.services/v1/auth/token";
 const { TESLA_CLIENT_ID, TESLA_CLIENT_SECRET, RELAY_KEY, PORT = 8080 } = process.env;
 
-let cachedToken = null;
-let cachedUntil = 0;
+const tokens = new Map();
 
-async function accessToken() {
-  if (cachedToken && Date.now() < cachedUntil) return cachedToken;
+async function accessToken(clientId, clientSecret) {
+  const cached = tokens.get(clientId);
+  if (cached && Date.now() < cached.until) return cached.token;
   const response = await fetch(TOKEN_URL, {
     method: "POST",
     headers: {
       "content-type": "application/x-www-form-urlencoded",
-      authorization:
-        "Basic " + Buffer.from(`${TESLA_CLIENT_ID}:${TESLA_CLIENT_SECRET}`).toString("base64"),
+      authorization: "Basic " + Buffer.from(`${clientId}:${clientSecret}`).toString("base64"),
     },
     body: "grant_type=client_credentials",
   });
   if (!response.ok) throw new Error(`token ${response.status}: ${await response.text()}`);
   const body = await response.json();
-  cachedToken = body.access_token;
-  cachedUntil = Date.now() + Math.max(60, (Number(body.expires_in) || 3600) - 120) * 1000;
-  return cachedToken;
+  tokens.set(clientId, {
+    token: body.access_token,
+    until: Date.now() + Math.max(60, (Number(body.expires_in) || 3600) - 120) * 1000,
+  });
+  return body.access_token;
 }
 
 function readBody(request) {
@@ -47,13 +51,19 @@ createServer(async (request, response) => {
   }
 
   try {
-    const { path, query } = JSON.parse(await readBody(request));
+    const { path, query, client_id, client_secret } = JSON.parse(await readBody(request));
+    const clientId = client_id || TESLA_CLIENT_ID;
+    const clientSecret = client_secret || TESLA_CLIENT_SECRET;
+    if (!clientId || !clientSecret) throw new Error("missing credentials");
     const url = new URL(BASE + path);
     for (const [key, value] of Object.entries(query ?? {})) {
       url.searchParams.set(key, String(value));
     }
     const upstream = await fetch(url, {
-      headers: { authorization: `Bearer ${await accessToken()}`, accept: "application/json" },
+      headers: {
+        authorization: `Bearer ${await accessToken(clientId, clientSecret)}`,
+        accept: "application/json",
+      },
     });
     response.writeHead(upstream.status, { "content-type": "application/json" });
     response.end(await upstream.text());
