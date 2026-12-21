@@ -33,9 +33,11 @@ async function accessToken(clientId, clientSecret) {
   const token = body?.access_token || body?.accessToken || body?.token || body?.data?.access_token;
   if (!token) throw new Error(`token response had no access token, keys: ${Object.keys(body || {}).join(",")}`);
 
+  // Tesla's bearer JWT can die well before its stated lifetime, so keep the
+  // cached copy short-lived as well as retrying on 401.
   tokens.set(clientId, {
     token,
-    until: Date.now() + Math.max(60, (Number(body.expires_in) || 3600) - 120) * 1000,
+    until: Date.now() + Math.max(60, Math.min(Number(body.expires_in) || 3600, 900) - 60) * 1000,
   });
   return token;
 }
@@ -70,12 +72,21 @@ createServer(async (request, response) => {
     for (const [key, value] of Object.entries(query ?? {})) {
       url.searchParams.set(key, String(value));
     }
-    const upstream = await fetch(url, {
-      headers: {
-        authorization: `Bearer ${await accessToken(clientId, clientSecret)}`,
-        accept: "application/json",
-      },
-    });
+    const callUpstream = async () =>
+      fetch(url, {
+        headers: {
+          authorization: `Bearer ${await accessToken(clientId, clientSecret)}`,
+          accept: "application/json",
+        },
+      });
+
+    // A cached token can be revoked before its stated lifetime ends: drop it and
+    // sign in again instead of failing every call until the cache expires.
+    let upstream = await callUpstream();
+    if (upstream.status === 401) {
+      tokens.delete(clientId);
+      upstream = await callUpstream();
+    }
     response.writeHead(upstream.status, { "content-type": "application/json" });
     response.end(await upstream.text());
   } catch (error) {
